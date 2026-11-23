@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Evilfish
 // @namespace    https://chess.com
-// @version      4.3.7
+// @version      4.3.8
 // @description  Stockfish 19 for chess.com: optional local multi-thread engine bridge, engine-best opening theory (both colours, gambits and sidelines), your repertoires, cloud evals, pondering, event-driven board sync, tablebase, arrows, conditional premoves, auto move with human pacing, optional human-like play for the weaker strength tiers
 // @match        https://www.chess.com/*
 // @grant        GM_xmlhttpRequest
@@ -23,7 +23,7 @@
   'use strict';
 
   // ── CONFIG ────────────────────────────────────────────────────────────────
-  const VERSION       = '4.3.7';
+  const VERSION       = '4.3.8';
   const MULTI_PV      = 3;
   // Local engine bridge (tools/bridge/evilfish-bridge.js): a native or multi-thread Stockfish on this machine, reached
   // through GM_xmlhttpRequest only. When it answers, the in-page WASM engine is never downloaded or started.
@@ -79,6 +79,9 @@
     { name: 'natural', scale: 1    },
     { name: 'quick',   scale: 0.55 }
   ];
+  // Engine choice (Alt+E): auto uses the local bridge (native Stockfish) whenever it answers and the in-page engine otherwise;
+  // local uses only the bridge (waits for it, never loads the in-page engine); page uses only the in-page WASM engine.
+  const ENGINE_MODES = ['auto', 'local', 'page'];
   // Strength ladder. 'elo' is only the name shown in the menu; 'uci' is the UCI_Elo actually sent to the engine, and
   // 'skill' the Skill Level. The two Stockfish scales (UCI_Elo and Skill Level) don't line up, so the values were
   // measured in engine-vs-engine matches to give an ordered ladder with roughly even steps. The stronger tier beat
@@ -214,6 +217,8 @@
   let humanTilt   = 0;        // plies left in which a human-like player is more error-prone after a slip
   let bridgeState = { url: store.get('eni-bridge', BRIDGE_DEFAULT) || BRIDGE_DEFAULT, info: null, probing: false, lastProbe: 0 };
   let upgrading   = false;
+  let engineMode  = storedIndex('eni-engine', ENGINE_MODES.length, 0);
+  let engineApplying = false;
   let incMs       = 0;        // increment per move, learned from the game's own clock record
   let overheadMs  = 25;       // measured cost of one search round trip beyond its time limit (bridge, page)
   let tablebase   = null;
@@ -1012,6 +1017,7 @@
       try {
         if (kind === 'bridge') {
           if (await probeBridge()) { await startWorker('bridge', 'active'); return; }
+          if (engineMode === 1) { dbg('bridge is gone; local-only mode waits for it'); bootEngine(); return; }
           dbg('bridge is gone; falling back to the in-page engine');
           await startWorker('lite', 'active');
           return;
@@ -1093,18 +1099,22 @@
       bridgeCall('DELETE', `/session?s=${pipe.id}`, undefined, 3000).catch(() => {});
     };
     (async () => {
-      let fails = 0;
+      let fails = 0, pingNow = false;
       while (!pipe.closed) {
         let cmds = '';
         if (!pipe.outBuf.length && pipe.expect <= 0) {                // idle: wait for a command, ping now and then
-          const ping = await new Promise(resolve => {
-            const t = setTimeout(() => { pipe.wake = null; resolve(true); }, 20000);
+          // after a failed ping the next one comes at once (not after another idle wait), so a dead bridge is noticed in seconds
+          const ping = fails > 0 ? true : await new Promise(resolve => {
+            const t = setTimeout(() => { pipe.wake = null; resolve(true); }, bridgeState.pingMs || 20000);
             pipe.wake = () => { clearTimeout(t); resolve(false); };
           });
           if (pipe.closed) return;
           if (ping && !pipe.outBuf.length && pipe.expect <= 0) {
             try { await bridgeCall('GET', `/ping?s=${pipe.id}`, undefined, 4000); fails = 0; }
-            catch (e) { if (++fails >= 3) { pipe.closed = true; if (pipe.onerror) pipe.onerror({ message: String((e && e.message) || e) }); return; } }
+            catch (e) {
+              if (++fails >= 3) { pipe.closed = true; if (pipe.onerror) pipe.onerror({ message: String((e && e.message) || e) }); return; }
+              await new Promise(r => setTimeout(r, 400 * fails));
+            }
             continue;
           }
         }
@@ -1184,21 +1194,73 @@
   }
 
   async function bootEngine() {
-    engineStatus = 'looking for the local engine…';
+    engineStatus = engineMode === 2 ? 'loading engine…' : 'looking for the local engine…';
     updatePanel();
-    if (await probeBridge()) {
+    if (engineMode !== 2 && await probeBridge()) {
       try {
         await startWorker('bridge', 'active');
         dbg(`bridge engine: ${JSON.stringify(bridgeState.info)}`);
         return;
       } catch (e) { dbg('bridge start failed: ' + e); }
     }
+    if (engineMode === 1) {                                   // local only: wait for the bridge, never load the in-page engine
+      engineStatus = 'waiting for the local engine…';
+      updatePanel();
+      setTimeout(() => { if (!eng && engineMode === 1) bootEngine(); }, 4000);
+      return;
+    }
     await bootWasmEngine();
+  }
+
+  // What to do about the engine given the mode, the engine in use ('bridge', 'lite', 'full' or null) and whether the bridge
+  // answers. Pure, so the table can be tested.
+  function enginePlan(mode, kind, bridgeUp) {
+    if (mode === 2) return kind === 'bridge' ? 'to-page' : kind ? 'keep' : 'boot-page';
+    if (kind === 'bridge') return 'keep';
+    if (bridgeUp) return 'to-bridge';
+    if (mode === 1) return kind ? 'drop-and-wait' : 'wait';
+    return kind ? 'keep' : 'boot-page';
+  }
+
+  function dropEngine(E, status) {
+    if (!E) return;
+    clearTimeout(restartTimer);
+    killEngine(E);
+    if (E === eng) eng = null;
+    if (E === upgrade) upgrade = null;
+    top3 = []; top3FEN = ''; bookActiveFEN = ''; tbActiveFEN = '';
+    clearArrows();
+    engineStatus = status;
+    updatePanel();
+  }
+
+  // Applies the engine mode to what is running now: swaps in the bridge (the old engine is killed when the new one is ready),
+  // drops the bridge for the in-page engine, or waits for the bridge in local-only mode.
+  async function applyEngineMode() {
+    if (engineApplying) return;
+    engineApplying = true;
+    try {
+      if (upgrade && ((engineMode === 2 && upgrade.kind === 'bridge') || (engineMode === 1 && upgrade.kind !== 'bridge'))) dropEngine(upgrade, engineStatus);
+      const kind = eng ? eng.kind : null;
+      const bridgeUp = engineMode === 2 ? false : kind === 'bridge' ? true : await probeBridge();
+      const action = enginePlan(engineMode, kind, bridgeUp);
+      dbg(`engine mode ${ENGINE_MODES[engineMode]}: ${kind || 'no engine'} -> ${action}`);
+      if (action === 'to-page') { dropEngine(eng, 'loading engine…'); await bootWasmEngine(); }
+      else if (action === 'boot-page') await bootWasmEngine();
+      else if (action === 'to-bridge') {
+        engineStatus = 'switching to the local engine…';
+        updatePanel();
+        if (eng) await startWorker('bridge', 'upgrade'); else await startWorker('bridge', 'active');
+      }
+      else if (action === 'drop-and-wait') { dropEngine(eng, 'waiting for the local engine…'); bootEngine(); }
+      else if (action === 'wait') bootEngine();
+    } catch (e) { dbg('engine switch failed: ' + e); engineStatus = 'engine switch failed'; updatePanel(); }
+    finally { engineApplying = false; }
   }
 
   // While the in-page engine runs, keep looking for a bridge; when one appears it is swapped in like the full build.
   async function maybeUpgradeToBridge() {
-    if (upgrade || upgrading || !eng || eng.kind === 'bridge' || !eng.ready) return;
+    if (engineMode === 2 || upgrade || upgrading || !eng || eng.kind === 'bridge' || !eng.ready) return;
     if (Date.now() - bridgeState.lastProbe < BRIDGE_REPROBE_MS) return;
     if (!(await probeBridge())) return;
     upgrading = true;
@@ -1208,7 +1270,7 @@
   }
 
   async function upgradeEngine() {
-    if (upgrade || upgrading || (eng && eng.kind === 'bridge')) return;
+    if (engineMode === 1 || upgrade || upgrading || (eng && eng.kind === 'bridge')) return;
     if (!store.get('eni-full-engine', 1) || (navigator.deviceMemory && navigator.deviceMemory < 4)) return;
     upgrading = true;
     try {
@@ -2870,6 +2932,12 @@
     if (upgrade) upgrade.strengthDirty = true;
     if (pos && enabled) analyze(pos); else updatePanel();
   }
+  function cycleEngineMode() {
+    engineMode = (engineMode + 1) % ENGINE_MODES.length;
+    store.set('eni-engine', engineMode);
+    updatePanel();
+    applyEngineMode();
+  }
   function togglePace() {
     paceIdx = (paceIdx + 1) % PACES.length;
     store.set('eni-pace', paceIdx);
@@ -2918,6 +2986,7 @@
           <button class="ef-btn blue" id="ef-human" title="Human-like play for the weaker strength tiers (Alt+U): limited look-ahead, natural moves, occasional slips">HUMAN</button>
           <button class="ef-btn blue" id="ef-pre" title="Premove arrows (Alt+M); with AUTO on, recaptures and forced mates are also played">PREMOVE</button>
           <button class="ef-btn blue" id="ef-pace" title="Pacing (Alt+D): hold each automatic move back for a human think time. off / natural / quick"></button>
+          <button class="ef-btn blue" id="ef-engine" title="Engine (Alt+E): auto = the local native engine when it is running, otherwise the in-page one · local = only the local engine · page = only the in-page engine"></button>
         </div>
         <div class="ef-grid">
           <label>speed (Alt+T)<select class="ef-sel" id="ef-speed">${speedOptions}</select></label>
@@ -2933,7 +3002,7 @@
     const q = id => panel.querySelector(id);
     ui = {
       bar: q('#ef-bar'), dot: q('#ef-dot'), mini: q('#ef-mini'), min: q('#ef-min'),
-      toggle: q('#evilfish-toggle'), auto: q('#ef-auto'), threats: q('#ef-threats'), pre: q('#ef-pre'), fight: q('#ef-fight'), human: q('#ef-human'), pace: q('#ef-pace'),
+      toggle: q('#evilfish-toggle'), auto: q('#ef-auto'), threats: q('#ef-threats'), pre: q('#ef-pre'), fight: q('#ef-fight'), human: q('#ef-human'), pace: q('#ef-pace'), engine: q('#ef-engine'),
       side: q('#ef-side'), evalbar: q('#ef-evalbar'), evalfill: q('#ef-evalfill'), evaltext: q('#ef-evaltext'),
       rows: q('#ef-rows'), extra: q('#ef-extra'), speed: q('#ef-speed'), tier: q('#ef-tier'),
       select: q('#evilfish-opening'), heart: q('#evilfish-heart'), label: q('#ef-open-label'),
@@ -2950,6 +3019,7 @@
     ui.fight.addEventListener('click', toggleFight);
     ui.human.addEventListener('click', toggleHuman);
     ui.pace.addEventListener('click', togglePace);
+    ui.engine.addEventListener('click', cycleEngineMode);
     ui.speed.addEventListener('change', () => setSpeed(Number(ui.speed.value)));
     ui.tier.addEventListener('change', () => setTier(Number(ui.tier.value)));
     panel.addEventListener('click', e => {
@@ -3045,6 +3115,8 @@
     setOn(ui.human, humanMode);
     ui.pace.textContent = 'PACE: ' + PACES[paceIdx].name;
     setOn(ui.pace, paceIdx > 0);
+    ui.engine.textContent = 'ENGINE: ' + ENGINE_MODES[engineMode];
+    setOn(ui.engine, engineMode > 0);
     ui.human.style.opacity = TIERS[accuracyIdx].mode === 'max' ? '.45' : '';
     ui.fight.textContent = fightMode === 0 ? 'LEVEL: off' : fightMode === 1 ? 'LEVEL: focus' : 'LEVEL: risky';
     ui.fight.style.color = fightMode === 2 ? '#ffa500' : '';
@@ -3099,9 +3171,9 @@
     const savedBlack = favoriteOpenings.b?.replace(/ \(Black\)$/, '') || 'none';
     ui.meta.innerHTML = `saved: W ${esc(savedWhite)} · B ${esc(savedBlack)}<br>playing: ${esc(OPENINGS[activeOpeningIndex()].name)} · book: ${lastFEN ? esc(openingStatus(lastFEN)) : 'waiting'}` +
       (currentOpening ? `<br><span style="color:#9ab">theory: ${esc(currentOpening)}</span>` : '');
-    let engineLabel = !E ? '…' : E.kind === 'bridge' ? `local${bridgeState.info?.threads ? ' ' + bridgeState.info.threads + 't' : ''}` : E.kind;
+    let engineLabel = !E ? '…' : E.kind === 'bridge' ? `local${bridgeState.info?.engine ? ' ' + bridgeState.info.engine : ''}${bridgeState.info?.threads ? ' ' + bridgeState.info.threads + 't' : ''}` : E.kind;
     if (E && E.kind === 'lite' && /^full engine/.test(engineStatus)) engineLabel += ' → ' + engineStatus.replace(/^full engine:? ?/, 'full ');
-    ui.foot.innerHTML = `${esc(strengthLabel)}${humanParams() ? ' · human-like' : ''} · PV${E?.multiPV || MULTI_PV} · engine ${esc(engineLabel)}<br>Alt: A auto · D pace · W level mode · U human · T speed · P strength · O threats · M premoves · X cancel · S stealth · N minimise · H hide · F side · 1-3 arrow`;
+    ui.foot.innerHTML = `${esc(strengthLabel)}${humanParams() ? ' · human-like' : ''} · PV${E?.multiPV || MULTI_PV} · engine ${esc(engineLabel)}<br>Alt: A auto · D pace · E engine · W level mode · U human · T speed · P strength · O threats · M premoves · X cancel · S stealth · N minimise · H hide · F side · 1-3 arrow`;
   }
 
   function setStatus(msg) { engineStatus = msg; updatePanel(); }
@@ -3158,7 +3230,7 @@
     if (e.getModifierState && e.getModifierState('AltGraph')) return;
     const t = e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-    if (e.repeat) { if (/^(KeyA|KeyD|KeyF|KeyH|KeyN|KeyP|KeyT|KeyX|KeyO|KeyS|KeyM|KeyW|KeyU|Digit[123])$/.test(e.code)) e.preventDefault(); return; }
+    if (e.repeat) { if (/^(KeyA|KeyD|KeyE|KeyF|KeyH|KeyN|KeyP|KeyT|KeyX|KeyO|KeyS|KeyM|KeyW|KeyU|Digit[123])$/.test(e.code)) e.preventDefault(); return; }
 
     switch (e.code) {
       case AUTO_MOVE_KEY: e.preventDefault(); toggleAuto(); break;
@@ -3178,6 +3250,7 @@
       case 'KeyW': e.preventDefault(); toggleFight(); break;
       case 'KeyU': e.preventDefault(); toggleHuman(); break;
       case 'KeyD': e.preventDefault(); togglePace(); break;
+      case 'KeyE': e.preventDefault(); cycleEngineMode(); break;
       case 'KeyS':
         e.preventDefault();
         if (!enabled) break;
@@ -3213,7 +3286,7 @@
       set speed(i) { speedIdx = i; }, set accuracy(i) { accuracyIdx = i; if (eng) eng.strengthDirty = true; },
       sync: () => syncPosition('test'), analyze: () => pos && analyze(pos),
       T: { isValidFEN, plausibleMove, applyMove, stepFEN, inferMove, historyConsistent, squareAttacked, kingAttackedBy,
-           boardFromPlacement, placementFromBoard, legalCastlingRights, buildOpeningIndex, OPENINGS, makeJob, fmtScore, inferMoves, parseInfo, prewarmNewGame, moveBudget, learnIncrement, readOppClockMs, paceTarget, moveKind, humanContext, lookupCloud, pumpCloud, playPendingPreMove, startWorker, requestSearch, bridgeState, probeBridge, makeBridgePipe, bridgeCall, bootEngine,
+           boardFromPlacement, placementFromBoard, legalCastlingRights, buildOpeningIndex, OPENINGS, makeJob, fmtScore, inferMoves, enginePlan, parseInfo, prewarmNewGame, moveBudget, learnIncrement, readOppClockMs, paceTarget, moveKind, humanContext, lookupCloud, pumpCloud, playPendingPreMove, startWorker, requestSearch, bridgeState, probeBridge, makeBridgePipe, bridgeCall, bootEngine,
            derivePreMoves, handleResult, buildList, applyStrength, reconcileTablebase, onTablebase, setTablebase: t => { tablebase = t; }, readMyClockMs,
            normalizeCastlingPV, cloudEntries, cloud, useCloud, unsettled, startPonder, executeMove, clickMove, domPlacement,
            hashKey, theory, theoryMoveFor, openingKey, humanPick, humanParams, HUMAN, hangingLoss, attackersOf, pickFighting, positionCounts, capturesInPV, fightDrawish, FIGHT }

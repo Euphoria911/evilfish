@@ -48,6 +48,7 @@ All hotkeys are `Alt` + key.
 |---|---|
 | `A` | auto move on / off |
 | `D` | pacing: off → natural → quick |
+| `E` | engine: auto → local → page (auto = the local native engine when it runs, else the in-page one; local = bridge only, waits for it; page = in-page WASM only) |
 | `W` | LEVEL mode: off → focus → risky |
 | `U` | human-like play on / off |
 | `T` | cycle speed |
@@ -73,6 +74,7 @@ prefix is kept from earlier versions.
 | `eni-opening`, `eni-favorite-openings` | repertoire choice per side | first |
 | `eni-fight` | LEVEL mode: 0 off, 1 focus, 2 risky | 1 |
 | `eni-human` | human-like play | 0 (off) |
+| `eni-engine` | engine choice index: 0 auto, 1 local only, 2 in-page only | 0 |
 | `eni-pace` | pacing index: 0 off, 1 natural, 2 quick | 1 |
 | `eni-bridge` | bridge address | `http://127.0.0.1:8765` |
 | `eni-bridge-on` | look for a bridge at all | 1 |

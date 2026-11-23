@@ -175,6 +175,17 @@ const ok = (name, cond, extra = '') => { console.log((cond ? 'ok   ' : 'FAIL ') 
     for (let i = 0; i < 100 && !E.ponderResults.has(st.fen); i++) await sleep(25);
     const dt = Date.now() - t0;
     ok('a command sent while the idle poll is pending is not held up by it (one-request-at-a-time client)', E.ponderResults.has(st.fen) && dt < 1500, 'took ' + dt + ' ms');
+    // a bridge that dies while the engine is idle is noticed in seconds (pings), not minutes
+    {
+      T.bridgeState.pingMs = 400;
+      const seen = []; E.worker.onerror = ev => seen.push(ev.message);
+      E.worker.postMessage('isready');                        // one round trip, so the next idle wait uses the short interval
+      await sleep(1200);
+      bridge.kill('SIGKILL');
+      const t0 = Date.now();
+      for (let i = 0; i < 120 && !seen.length; i++) await sleep(100);
+      ok('a dead bridge is noticed while idle, within seconds', seen.length === 1 && Date.now() - t0 < 8000, `${seen.length} errors after ${Date.now() - t0} ms`);
+    }
     E.worker.terminate();
   } catch (e) {
     console.log('FAIL exception', e && e.stack || e); bad++;

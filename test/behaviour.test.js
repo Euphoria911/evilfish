@@ -272,6 +272,34 @@ const rng = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let x = Mat
   });
 }
 
+// ── engine mode (Alt+E) ──
+{
+  const { T } = load(file);
+  const plan = (mode, kind, up) => T.enginePlan(mode, kind, up);
+  t('auto: the bridge when it answers, the in-page engine otherwise, never both', () => {
+    assert.strictEqual(plan(0, 'lite', true), 'to-bridge');
+    assert.strictEqual(plan(0, 'full', true), 'to-bridge');
+    assert.strictEqual(plan(0, 'bridge', true), 'keep');
+    assert.strictEqual(plan(0, 'lite', false), 'keep');
+    assert.strictEqual(plan(0, null, false), 'boot-page');
+    assert.strictEqual(plan(0, null, true), 'to-bridge');
+  });
+  t('local only: the bridge or nothing, and it never loads the in-page engine', () => {
+    assert.strictEqual(plan(1, 'lite', true), 'to-bridge');
+    assert.strictEqual(plan(1, 'lite', false), 'drop-and-wait');
+    assert.strictEqual(plan(1, 'full', false), 'drop-and-wait');
+    assert.strictEqual(plan(1, null, false), 'wait');
+    assert.strictEqual(plan(1, 'bridge', true), 'keep');
+    for (const kind of [null, 'lite', 'full', 'bridge']) for (const up of [true, false]) assert.ok(plan(1, kind, up) !== 'boot-page' && plan(1, kind, up) !== 'to-page');
+  });
+  t('page only: drops the bridge, never probes for it', () => {
+    assert.strictEqual(plan(2, 'bridge', true), 'to-page');
+    assert.strictEqual(plan(2, 'lite', true), 'keep');
+    assert.strictEqual(plan(2, null, true), 'boot-page');
+    for (const kind of [null, 'lite', 'full', 'bridge']) for (const up of [true, false]) assert.ok(plan(2, kind, up) !== 'to-bridge');
+  });
+}
+
 // ── human context ──
 {
   const { T } = load(file);

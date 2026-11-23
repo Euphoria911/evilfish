@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.3.8
+
+- **`Alt+E` switches the engine** (also a panel chip, `ENGINE: auto | local | page`, remembered in `eni-engine`):
+  - **auto**: the local bridge (native Stockfish) whenever it answers, otherwise the in-page engine, swapping when the bridge
+    appears (as before);
+  - **local**: only the bridge; if it is down the panel says "waiting for the local engine…" and the in-page engine is never
+    loaded or downloaded; it reconnects by itself when the bridge is back;
+  - **page**: only the in-page WASM engine; the bridge session is closed.
+  Switching is live (the old engine is killed once the new one is ready). Checked in a fresh Chromium against a throwaway
+  bridge: auto → local native 4t in 0.4 s; local with the bridge killed → waiting (no in-page engine in the next 6 s) → back in
+  2.4 s after the bridge restarted; page → in-page engine in 1.6 s; auto → bridge again in 0.4 s.
+- The panel footer says which engine it is: `engine local native 12t` (or `local wasm 12t`).
+- **A dead bridge is noticed in seconds while the engine is idle.** The idle ping used to be retried only after another 20 s idle
+  wait, so three failures took a minute; a failed ping is now retried at once (about 22 s from the last good ping, then recovery).
+- Tests: the engine-mode decision table; a dead idle bridge is noticed (both engines).
+
 ## 4.3.7
 
 - **Fixed: duplicate moves and a missing score in the top three after a timed search.** When a search is stopped by its time

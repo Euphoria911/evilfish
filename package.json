@@ -1,6 +1,6 @@
 {
   "name": "evilfish",
-  "version": "4.3.7",
+  "version": "4.3.8",
   "private": true,
   "description": "Stockfish 19 analyzer and auto-mover for chess.com (Tampermonkey userscript) with an optional local multi-thread engine bridge",
   "license": "MIT",
