@@ -24,9 +24,10 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const arg = (name, env, fallback) => {
   const i = process.argv.indexOf('--' + name);
   if (i > 0 && process.argv[i + 1]) return process.argv[i + 1];
@@ -48,7 +49,8 @@ const IDLE_MS = 90000;                    // a live client pings at least every 
 // request, in every tab, until it returns (measured: another tab's 20 s idle poll delayed a game's commands by 15 s). So a
 // poll holds for 1.5 s at most, and the client only polls while it is waiting for something.
 const POLL_HOLD_MS = 1500;
-const STALE_MS = Number(arg('stale', 'EF_STALE_MS', 60000));   // a session nobody has touched for this long may be taken over
+const STALE_MS = Number(arg('stale', 'EF_STALE_MS', 60000));
+const DEAD_TTL_MS = Number(arg('dead-ttl', 'EF_DEAD_TTL_MS', 30000));      // how long a session whose engine died stays, so its client is told   // a session nobody has touched for this long may be taken over
 const LOG_CMDS = !!arg('log-cmds', 'EF_LOG_CMDS', '');          // print accepted setoption lines (debugging the strength tiers)
 const ALLOW_ORIGIN = arg('allow-origin', 'EF_ALLOW_ORIGIN', '');     // testing only: lets a page call the bridge directly
 
@@ -113,12 +115,14 @@ function filterCommand(line) {
 
 // ── sessions ────────────────────────────────────────────────────────────────
 const sessions = new Map();
-let nextId = 1;
+// Random ids: sequential ones restarted at 1 with the bridge, so a client still holding an old id could talk to (or take over)
+// another tab's new session after a restart.
+const newId = () => crypto.randomBytes(9).toString('hex');
 
 function log(...a) { console.log(new Date().toISOString().slice(11, 23), ...a); }
 
 function killSession(s, why) {
-  if (s.dead && !s.child) return;
+  if (s.dead && !s.child) { sessions.delete(s.id); return; }
   s.dead = true;
   try { s.child && s.child.stdin.write('quit\n'); } catch (e) {}
   const child = s.child;
@@ -127,6 +131,15 @@ function killSession(s, why) {
   flushPollers(s);
   sessions.delete(s.id);
   log(`session ${s.id} closed (${why})`);
+}
+
+// the engine process ended on its own (crash, bad --engine, killed): the client learns it from `dead` in its next answer, and the
+// session is forgotten after DEAD_TTL_MS; until then it does not count against MAX_SESSIONS
+function engineGone(s, text) {
+  s.child = null; s.dead = true;
+  flushPollers(s);
+  log(`session ${s.id} ${text}`);
+  setTimeout(() => { if (sessions.get(s.id) === s) sessions.delete(s.id); }, DEAD_TTL_MS).unref();
 }
 
 function flushPollers(s) {
@@ -144,7 +157,9 @@ async function adoptOrphan(wantedId) {
   if (!s) s = [...sessions.values()].filter(x => free(x) && Date.now() - x.touched > STALE_MS).sort((a, b) => b.touched - a.touched)[0];
   if (!s) return null;
   s.pollers = []; s.lines = []; s.base = 0;
-  s.child.stdin.write('stop\nisready\n');
+  // Chess960 mode is not set by clients at the start of a session, so a taken-over engine would keep the previous game's mode;
+  // in 960 mode a standard game's castling move is illegal and kills the engine
+  s.child.stdin.write('stop\nsetoption name UCI_Chess960 value false\nisready\n');
   await new Promise(resolve => {
     const t = setTimeout(resolve, 4000);
     const check = () => { if (s.lines.includes('readyok')) { clearTimeout(t); resolve(); } else s.pollers.push(check); };
@@ -152,7 +167,7 @@ async function adoptOrphan(wantedId) {
   });
   s.pollers = []; s.lines = []; s.base = 0; s.tail = '';
   sessions.delete(s.id);
-  s.id = String(nextId++);
+  s.id = newId();
   s.touched = Date.now();
   sessions.set(s.id, s);
   log(`session ${s.id} adopted a running engine (no start-up)`);
@@ -163,10 +178,10 @@ async function newSession(adoptId) {
   if (!ENGINE) throw new Error('no engine: install stockfish or run `npm install` in the project');
   const adopted = await adoptOrphan(adoptId);
   if (adopted) return adopted;
-  // a page that was reloaded (or a client that gave up) leaves its session behind with nobody polling it; each one holds an
-  // engine process of hundreds of MB, so they are reclaimed as soon as a new session is wanted, not only at the limit
-  if (sessions.size >= MAX_SESSIONS) throw new Error('too many sessions');
-  const id = String(nextId++);
+  // sessions whose engine died do not count; a live one nobody uses is taken over (above) once it has been untouched for STALE_MS
+  // and is killed after IDLE_MS
+  if ([...sessions.values()].filter(x => !x.dead).length >= MAX_SESSIONS) throw new Error('too many sessions');
+  const id = newId();
   const child = spawn(ENGINE.cmd, ENGINE.args, { stdio: ['pipe', 'pipe', 'pipe'] });
   const s = { id, child, lines: [], base: 0, pollers: [], dead: false, touched: Date.now(), tail: '' };
   sessions.set(id, s);
@@ -180,12 +195,13 @@ async function newSession(adoptId) {
     flushPollers(s);
   });
   child.stderr.on('data', () => {});
-  child.on('exit', code => { s.child = null; s.dead = true; flushPollers(s); log(`session ${id} engine exited (${code})`); });
-  child.on('error', e => { s.child = null; s.dead = true; flushPollers(s); log(`session ${id} engine error: ${e.message}`); });
+  child.stdin.on('error', () => {});                          // EPIPE when the engine has already exited must not take the bridge down
+  child.on('exit', code => engineGone(s, `engine exited (${code})`));
+  child.on('error', e => engineGone(s, `engine error: ${e.message}`));
   // the bridge owns the heavy options
   const init = [`setoption name Threads value ${THREADS}`, `setoption name Hash value ${HASH_MB}`];
   if (SYZYGY) init.push(`setoption name SyzygyPath value ${SYZYGY}`);
-  child.stdin.write(init.join('\n') + '\n');
+  try { child.stdin.write(init.join('\n') + '\n'); } catch (e) {}
   log(`session ${id} started (${ENGINE.kind}, ${THREADS} threads, ${HASH_MB} MB)`);
   return s;
 }

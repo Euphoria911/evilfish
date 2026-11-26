@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Evilfish
 // @namespace    https://chess.com
-// @version      4.4.0
+// @version      4.4.1
 // @description  Stockfish 19 for chess.com: optional local multi-thread engine bridge, engine-best opening theory (both colours, gambits and sidelines), your repertoires, cloud evals, pondering, event-driven board sync, tablebase, arrows, conditional premoves, auto move with human pacing, optional human-like play for the weaker strength tiers
 // @match        https://www.chess.com/*
 // @grant        GM_xmlhttpRequest
@@ -23,7 +23,7 @@
   'use strict';
 
   // ── CONFIG ────────────────────────────────────────────────────────────────
-  const VERSION       = '4.4.0';
+  const VERSION       = '4.4.1';
   const MULTI_PV      = 3;
   // Local engine bridge (tools/bridge/evilfish-bridge.js): a native or multi-thread Stockfish on this machine, reached
   // through GM_xmlhttpRequest only. When it answers, the in-page WASM engine is never downloaded or started.
@@ -219,6 +219,7 @@
   let upgrading   = false;
   let engineMode  = storedIndex('eni-engine', ENGINE_MODES.length, 0);
   let engineApplying = false;
+  let emptyResult = { fen: '', n: 0 };    // consecutive results for one position that held no move the script could use
   let incMs       = 0;        // increment per move, learned from the game's own clock record
   let overheadMs  = 25;       // measured cost of one search round trip beyond its time limit (bridge, page)
   let tablebase   = null;
@@ -1130,12 +1131,32 @@
   //  - a poll in flight is aborted the moment there is a command to send (the bridge keeps unacknowledged lines, so an
   //    abort never loses output);
   //  - the id of the session is kept in sessionStorage, so a reloaded page takes over the same running engine.
+  // Chrome copies sessionStorage into a duplicated tab, so the stored id can belong to a tab that is still alive and playing. Live
+  // pages answer "who uses this id?" on a BroadcastChannel; a page that hears "in use" starts its own session instead of taking
+  // the other tab's engine over.
+  function sessionInUseElsewhere(id) {
+    return new Promise(resolve => {
+      let ch = null;
+      try { ch = new BroadcastChannel('evilfish-bridge'); } catch (e) { return resolve(false); }
+      let timer = null;
+      const done = v => { clearTimeout(timer); try { ch.close(); } catch (e) {} resolve(v); };
+      timer = setTimeout(() => done(false), 400);
+      ch.onmessage = ev => { if (ev.data && ev.data.t === 'in-use' && ev.data.id === id) done(true); };
+      try { ch.postMessage({ t: 'who-uses', id }); } catch (e) { done(false); }
+    });
+  }
+
   async function makeBridgePipe() {
-    const prev = safe(() => sessionStorage.getItem('ef-bridge-sid'));
+    let prev = safe(() => sessionStorage.getItem('ef-bridge-sid'));
+    if (prev && await sessionInUseElsewhere(prev)) { dbg('the stored bridge session belongs to another live tab; starting a new one'); prev = null; }
     const sess = JSON.parse(await bridgeCall('POST', '/session' + (prev ? '?adopt=' + encodeURIComponent(prev) : ''), '', 15000));
     safe(() => sessionStorage.setItem('ef-bridge-sid', sess.id));
     const pipe = { id: sess.id, onmessage: null, onerror: null, closed: false, outBuf: [], seq: 0, idlePoll: null, expect: 0, wake: null };
     const nudge = () => { const w = pipe.wake; pipe.wake = null; if (w) w(); };
+    try {
+      pipe.channel = new BroadcastChannel('evilfish-bridge');
+      pipe.channel.onmessage = ev => { if (ev.data && ev.data.t === 'who-uses' && ev.data.id === pipe.id && !pipe.closed) pipe.channel.postMessage({ t: 'in-use', id: pipe.id }); };
+    } catch (e) { pipe.channel = null; }
     pipe.postMessage = cmd => {
       if (pipe.closed) return;
       const text = String(cmd);
@@ -1151,6 +1172,7 @@
       if (pipe.idlePoll) pipe.idlePoll.abort();
       nudge();
       safe(() => sessionStorage.removeItem('ef-bridge-sid'));
+      safe(() => pipe.channel && pipe.channel.close());
       bridgeCall('DELETE', `/session?s=${pipe.id}`, undefined, 3000).catch(() => {});
     };
     (async () => {
@@ -1165,9 +1187,13 @@
           });
           if (pipe.closed) return;
           if (ping && !pipe.outBuf.length && pipe.expect <= 0) {
-            try { await bridgeCall('GET', `/ping?s=${pipe.id}`, undefined, 4000); fails = 0; }
+            try {
+              const pong = JSON.parse(await bridgeCall('GET', `/ping?s=${pipe.id}`, undefined, 4000));
+              if (pong && pong.dead) throw new Error('engine process exited');
+              fails = 0;
+            }
             catch (e) {
-              if (++fails >= 3) { pipe.closed = true; if (pipe.onerror) pipe.onerror({ message: String((e && e.message) || e) }); return; }
+              if (++fails >= 3 || /exited/.test(String(e && e.message))) { pipe.closed = true; if (pipe.onerror) pipe.onerror({ message: String((e && e.message) || e) }); return; }
               await new Promise(r => setTimeout(r, 400 * fails));
             }
             continue;
@@ -1215,7 +1241,8 @@
     const E = {
       kind, worker: null, state: 'starting', ready: false, dead: false, timer: null,
       job: null, next: null, stopMode: null, pv: {}, hist: [], t0: 0, hitTimer: null, ponderResults: new Map(), ponderQueue: [], ponderIdx: 0, ponderPlan: [], ponderBase: "",
-      multiPV: 0, newGame: true, strengthDirty: true
+      multiPV: 0, newGame: true, strengthDirty: true,
+      chess960: null                  // unknown until the first job: an engine taken over from a 960 game may still be in 960 mode
     };
     if (kind === 'bridge') {
       const pipe = await makeBridgePipe();
@@ -1546,7 +1573,7 @@
       send(E, `setoption name MultiPV value ${job.multiPV}`);
       E.multiPV = job.multiPV;
     }
-    if (!!job.chess960 !== !!E.chess960) {                    // Chess960: castling is king-takes-rook, FEN rights are file letters
+    if (!!job.chess960 !== E.chess960) {                    // Chess960: castling is king-takes-rook, FEN rights are file letters
       send(E, `setoption name UCI_Chess960 value ${!!job.chess960}`);
       E.chess960 = !!job.chess960;
     }
@@ -1862,6 +1889,14 @@
         chosen = pickFighting(job.st, list);
         if (chosen !== list) { dbg(`risky: ${list[0].move} -> ${chosen[0].move}`); counters.risky++; }
       }
+    }
+    if (!chosen.length && !job.ponder) {
+      // The engine's move was filtered out (or it gave none) and there is nothing else to show: marking the position answered would
+      // make ensureAnalysis wait for ever, and the game would be lost on the clock. Once more from the FEN alone, then a fresh engine.
+      emptyResult = emptyResult.fen === job.fen ? { fen: job.fen, n: emptyResult.n + 1 } : { fen: job.fen, n: 1 };
+      if (emptyResult.n === 1) { dbg('no usable move in the result; searching again from the FEN alone'); requestSearch(Object.assign({}, job, { position: `position fen ${job.fen}`, retried: true })); return; }
+      if (emptyResult.n === 2) { dbg('no usable move twice; restarting the engine'); recoverEngine(E, 'no usable move'); return; }
+      engineStatus = 'the engine returned no usable move';     // a third time: stop here instead of looping
     }
     top3 = chosen;
     top3FEN = job.fen;
@@ -3344,7 +3379,7 @@
   // ── BOOT ──────────────────────────────────────────────────────────────────
   if (TEST) {
     window.__evilfish = {
-      get pos() { return pos; }, get top3() { return top3; }, get eng() { return eng; }, get pending() { return pendingPreMoves; }, set pos(v) { pos = v; }, get inc() { return incMs; }, get overhead() { return overheadMs; },
+      get pos() { return pos; }, get top3() { return top3; }, get eng() { return eng; }, get pending() { return pendingPreMoves; }, set pos(v) { pos = v; }, get top3FEN() { return top3FEN; }, set eng(v) { eng = v; }, ensureAnalysis, recoverEngine, get inc() { return incMs; }, get overhead() { return overheadMs; },
       get status() { return engineStatus; }, get counters() { return counters; }, get lastAutoMoveKey() { return lastAutoMoveKey; },
       get settings() { return { enabled, autoMoveEnabled, speed: SPEEDS[speedIdx].name, tier: TIERS[accuracyIdx].acc }; },
       set autoMove(v) { autoMoveEnabled = !!v; if (pos && enabled) analyze(pos); },

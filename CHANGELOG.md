@@ -1,5 +1,36 @@
 # Changelog
 
+## 4.4.1 (bridge 1.2.1)
+
+An independent review of 4.4.0 (a separate model reading the whole code, then fuzzing and reproducing) found the problems below;
+each was reproduced here before it was fixed, and `test/robustness.test.js` fails on the 4.4.0 code (13 of 19 checks) and passes now.
+
+- **Chess960 mode survived an engine takeover and killed the engine.** A page that reloaded (or navigated) from a 960 game to a standard
+  game took over the old engine, which was still in Chess960 mode: it then wrote castling as `e1h1`, which the script rejects, and once
+  a castling move was in the game's history Stockfish exited on the illegal `e1g1` (it exits, it does not skip). Now every engine record
+  starts with the Chess960 flag unknown, so its first job sets it explicitly, and the bridge also resets `UCI_Chess960` when it hands an
+  engine over.
+- **An unusable result froze the position.** If the engine's move was filtered out and nothing else was left, the position was marked
+  answered and never searched again (the game would be lost on the clock). The first time the script now searches again from the FEN
+  alone, the second time it replaces the engine, the third time it stops with a status message.
+- **Dead bridge sessions were never removed** and kept counting towards the limit (two engine crashes locked the bridge until it was
+  restarted), and an engine that exited at once crashed the bridge with an unhandled `EPIPE`. Dead sessions no longer count, are forgotten
+  after 30 s, tell their client (`dead`), and writes to a dead engine are guarded. The client now reads that flag from its idle pings.
+- **A duplicated tab could take over a live tab's engine.** Chrome copies `sessionStorage` into a duplicated tab, so the new tab found
+  the other tab's session id and adopted its engine mid-game. Live pages now answer "who uses this id?" on a BroadcastChannel, and a
+  page that hears "in use" starts its own session.
+- **Session ids** are random now (they restarted at 1 with the bridge, so a client holding an old id could reach, or take over, another
+  tab's new session). The log line after a takeover uses the new id.
+- Tests: two checks claimed more than they tested. The 960 test's "515 castling moves" were legal castling options, not played moves
+  (16 were played over the 4178 plies, now counted and asserted separately); the "Chess960 off" bridge check also passed if the engine had
+  died, and no longer does.
+- Known and not fixed in this release (reproduced by the review): the engine-start paths of `Alt+E` can leak a bridge session or let a
+  pending recovery overwrite the chosen engine, and a second `Alt+E` during a switch is dropped; endgame tablebase lookups queue ahead
+  of the bridge's commands (up to 7 s on a slow lichess); the client ignores the `accepted` count of its commands; a slow takeover can
+  leave stale output; `plausibleMove` accepts some castling through occupied squares (harmless through the board API); `inferMove`
+  cannot explain a 960 castle in which the king or rook does not move (DOM fallback only); a new standard game right after an old one on
+  the same page is not recognised as a new game.
+
 ## 4.4.0 (bridge 1.2.0)
 
 - **Chess960.** The script used to stop on any variant but standard chess ("variant chess960 unsupported"). It now plays chess.com's

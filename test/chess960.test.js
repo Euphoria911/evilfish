@@ -92,7 +92,7 @@ class Engine {
   // ── Stockfish as the oracle ──
   const E = new Engine(); await E.init();
   const r = rng(960);
-  let plies = 0, castles = 0, games = 0, rightsLost = 0;
+  let plies = 0, castles = 0, castlesPlayed = 0, games = 0, rightsLost = 0;
   const problems = [];
   const GAMES = 60, MAXPLY = 70;
   for (let g = 0; g < GAMES; g++) {
@@ -106,6 +106,7 @@ class Engine {
         if (T.isCastle960(T.boardFromPlacement(mine.split(' ')[0]), m)) castles++;
       }
       const m = legal[Math.floor(r() * legal.length)];
+      if (T.isCastle960(T.boardFromPlacement(mine.split(' ')[0]), m)) castlesPlayed++;
       moves.push(m);
       mine = T.stepFEN(mine, m);
       const theirs = await E.fen(start, moves);
@@ -122,7 +123,8 @@ class Engine {
   }
   E.quit();
   await t(`${games} random 960 games, ${plies} plies: stepFEN agrees with Stockfish on placement, side, castling rights and clocks`, () => assert.deepStrictEqual(problems.slice(0, 4), []));
-  await t(`castling was actually exercised (${castles} castling moves seen, rights lost in ${rightsLost} plies)`, () => { assert.ok(castles >= 25, 'castling moves: ' + castles); assert.ok(rightsLost >= 40); });
+  // legal castling options are checked against plausibleMove at every position; castling moves that were PLAYED are checked by stepFEN
+  await t(`castling was actually exercised (${castles} legal castling options seen, ${castlesPlayed} played; rights lost in ${rightsLost} plies)`, () => { assert.ok(castles >= 25, 'castling options: ' + castles); assert.ok(castlesPlayed >= 10, 'castling moves played: ' + castlesPlayed); assert.ok(rightsLost >= 40); });
 
   console.log(bad ? bad + ' FAILED' : 'all passed');
   process.exit(bad ? 1 : 0);

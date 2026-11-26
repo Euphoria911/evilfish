@@ -72,7 +72,8 @@ const ok = (name, cond, extra = '') => { console.log((cond ? 'ok   ' : 'FAIL ') 
         return (lines.find(l => /^bestmove/.test(l)) || '').split(' ')[1];
       };
       ok('Chess960 on: the castling move g1h1 is understood and played', await askBest('true') === 'g1h1');
-      ok('Chess960 off: the same move string means nothing (so the option is what makes it work)', await askBest('false') !== 'g1h1');
+      const off = await askBest('false');
+      ok('Chess960 off: the same move string means nothing (so the option is what makes it work)', !!off && off !== 'g1h1', String(off));   // an engine that died would give nothing: that must not pass
     }
     await call('POST', `/cmd?s=${id}`, 'ucinewgame\nposition startpos moves e2e4 e7e5\ngo depth 10');
     lines = [];
