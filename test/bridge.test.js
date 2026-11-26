@@ -59,6 +59,21 @@ const ok = (name, cond, extra = '') => { console.log((cond ? 'ok   ' : 'FAIL ') 
       return false;
     };
     ok('uciok + readyok', (await pollUntil(/^readyok/)) && lines.some(l => l === 'uciok'));
+    const acc960 = JSON.parse((await call('POST', `/cmd?s=${id}`, 'setoption name UCI_Chess960 value true\nposition fen nbqrbnkr/pppppppp/8/8/8/8/PPPPPPPP/NBQRB1KR w HDhd - 0 1 moves g1h1\nsetoption name UCI_Chess960 value false')).body);
+    ok('whitelist: UCI_Chess960 and a file-letter castling FEN with a king-takes-rook move are accepted', acc960.accepted === 3, JSON.stringify(acc960));
+    // the engine really is in Chess960 mode: it answers a search restricted to the castling move g1h1 with that very move (in
+    // standard mode the same move string means nothing and it answers 0000)
+    {
+      const f960 = 'nbqrbnkr/pppppppp/8/8/8/8/PPPPPPPP/NBQRB1KR w HDhd - 0 1';
+      const askBest = async mode => {
+        await call('POST', `/cmd?s=${id}`, `setoption name UCI_Chess960 value ${mode}\nucinewgame\nposition fen ${f960}\ngo depth 6 searchmoves g1h1`);
+        lines = [];
+        await pollUntil(/^bestmove/);
+        return (lines.find(l => /^bestmove/.test(l)) || '').split(' ')[1];
+      };
+      ok('Chess960 on: the castling move g1h1 is understood and played', await askBest('true') === 'g1h1');
+      ok('Chess960 off: the same move string means nothing (so the option is what makes it work)', await askBest('false') !== 'g1h1');
+    }
     await call('POST', `/cmd?s=${id}`, 'ucinewgame\nposition startpos moves e2e4 e7e5\ngo depth 10');
     lines = [];
     ok('search answers with bestmove', await pollUntil(/^bestmove [a-h][1-8][a-h][1-8]/));
@@ -144,6 +159,23 @@ const ok = (name, cond, extra = '') => { console.log((cond ? 'ok   ' : 'FAIL ') 
     for (let i = 0; i < 80 && !E.ponderResults.has(st.fen); i++) await sleep(100);
     const list = E.ponderResults.get(st.fen);
     ok('client search: three lines, legal moves, searched to a real depth', list && list.length === 3 && list.every(e => T.plausibleMove(st.fen, e.move)) && list[0].depth >= 14, JSON.stringify(list && list.map(e => [e.move, e.depth])));
+    // Chess960 through the client: the job carries the flag, the engine gets UCI_Chess960 before the position, and the answer is
+    // playable; a standard job afterwards switches it off again
+    {
+      const f960 = 'nbqrbnkr/pppppppp/8/8/8/8/PPPPPPPP/NBQRB1KR w HDhd - 0 1';
+      const st960 = { fen: f960, startFEN: f960, moves: [], atEnd: true, variant: 'chess960' };
+      const j = T.makeJob(st960, { ponder: true }); j.movetime = 600; j.multiPV = 3;
+      ok('a 960 job carries the flag', j.chess960 === true && T.makeJob(st).chess960 === false);
+      E.ponderResults.clear();
+      T.requestSearch(j);
+      for (let i = 0; i < 80 && !E.ponderResults.has(f960); i++) await sleep(100);
+      const l960 = E.ponderResults.get(f960);
+      ok('960 search through the bridge: three lines, every move playable, castling understood', !!l960 && l960.length === 3 && l960.every(e => T.plausibleMove(f960, e.move)) && E.chess960 === true, JSON.stringify(l960 && l960.map(e => [e.move, e.depth])));
+      const j2 = T.makeJob(st, { ponder: true }); j2.movetime = 300; j2.multiPV = 1;
+      E.ponderResults.clear(); T.requestSearch(j2);
+      for (let i = 0; i < 60 && !E.ponderResults.has(st.fen); i++) await sleep(100);
+      ok('a standard job after it switches Chess960 off again', E.ponderResults.has(st.fen) && E.chess960 === false);
+    }
     // regression (found under the real Tampermonkey): it runs ONE request at a time across tabs, so a held poll in one tab
     // delayed another tab's commands by the whole hold time (20 s)
     {

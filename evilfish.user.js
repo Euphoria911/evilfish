@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Evilfish
 // @namespace    https://chess.com
-// @version      4.3.8
+// @version      4.4.0
 // @description  Stockfish 19 for chess.com: optional local multi-thread engine bridge, engine-best opening theory (both colours, gambits and sidelines), your repertoires, cloud evals, pondering, event-driven board sync, tablebase, arrows, conditional premoves, auto move with human pacing, optional human-like play for the weaker strength tiers
 // @match        https://www.chess.com/*
 // @grant        GM_xmlhttpRequest
@@ -23,7 +23,7 @@
   'use strict';
 
   // ── CONFIG ────────────────────────────────────────────────────────────────
-  const VERSION       = '4.3.8';
+  const VERSION       = '4.4.0';
   const MULTI_PV      = 3;
   // Local engine bridge (tools/bridge/evilfish-bridge.js): a native or multi-thread Stockfish on this machine, reached
   // through GM_xmlhttpRequest only. When it answers, the in-page WASM engine is never downloaded or started.
@@ -265,6 +265,24 @@
     return rows.join('/');
   }
 
+  // ── Chess960 ──────────────────────────────────────────────────────────────
+  // chess.com writes a 960 game's castling rights as file letters (Shredder-FEN, "HDhd": the white rooks on h1 and d1, the
+  // black rooks on h8 and d8) and a castling move as the king "capturing" its own rook (g1h1). Stockfish uses the very same
+  // conventions once UCI_Chess960 is on, so moves and FENs pass between the page and the engine unchanged. The helpers below
+  // understand those conventions as well as the standard "KQkq" / e1g1 ones; a FEN whose rights are KQkq behaves exactly as
+  // before.
+  const RIGHT_ORDER = { K: 0, Q: 1, k: 2, q: 3 };
+  // canonical order: standard letters as KQkq, then file letters, white first, higher file (the king side) first
+  function sortRights(rights) {
+    if (!rights || rights === '-') return '-';
+    const chars = [...new Set(rights)].filter(ch => /[KQkqA-Ha-h]/.test(ch));
+    const std = chars.filter(ch => ch in RIGHT_ORDER).sort((x, y) => RIGHT_ORDER[x] - RIGHT_ORDER[y]);
+    const files = chars.filter(ch => !(ch in RIGHT_ORDER));
+    const white = files.filter(ch => ch === ch.toUpperCase()).sort().reverse();
+    const black = files.filter(ch => ch === ch.toLowerCase()).sort().reverse();
+    return std.concat(white, black).join('') || '-';
+  }
+
   function legalCastlingRights(placement, rights) {
     const pieces = boardFromPlacement(placement);
     const homes = {
@@ -273,7 +291,27 @@
       k: pieces.e8 === 'k' && pieces.h8 === 'r',
       q: pieces.e8 === 'k' && pieces.a8 === 'r'
     };
-    return [...'KQkq'].filter(ch => rights.includes(ch) && homes[ch]).join('') || '-';
+    const kept = [];
+    for (const ch of rights || '') {
+      if (ch in homes) { if (homes[ch]) kept.push(ch); continue; }
+      if (!/[A-Ha-h]/.test(ch)) continue;
+      const white = ch === ch.toUpperCase();
+      const rank = white ? '1' : '8', king = white ? 'K' : 'k', rook = white ? 'R' : 'r';
+      const rookSquare = ch.toLowerCase() + rank;
+      if (pieces[rookSquare] === rook && Object.keys(pieces).some(sq => sq[1] === rank && pieces[sq] === king)) kept.push(ch);
+    }
+    return sortRights(kept.join(''));
+  }
+
+  // king takes its own rook: a castling move in the 960 convention
+  function isCastle960(pieces, move) {
+    const p = pieces[move.slice(0, 2)], t = pieces[move.slice(2, 4)];
+    return !!p && !!t && /[kK]/.test(p) && /[rR]/.test(t) && (p === 'K') === (t === 'R');
+  }
+  // any castling move, standard (the king moves two files) or 960
+  function isCastleMove(pieces, move) {
+    const p = pieces[move.slice(0, 2)];
+    return !!p && /[kK]/.test(p) && (isCastle960(pieces, move) || Math.abs(move.charCodeAt(2) - move.charCodeAt(0)) === 2);
   }
 
   function squareAttacked(pieces, square, by) {
@@ -314,7 +352,7 @@
     const parts = fen.trim().split(/\s+/);
     const placement = parts[0];
     if (parts[1] !== 'w' && parts[1] !== 'b') return false;
-    if (!/^(-|[KQkq]{1,4})$/.test(parts[2] || '')) return false;
+    if (!/^(-|[KQkqA-Ha-h]{1,4})$/.test(parts[2] || '')) return false;
     if (!/^(-|[a-h][36])$/.test(parts[3] || '')) return false;
     if (!/^\d+$/.test(parts[4] || '') || !/^[1-9]\d*$/.test(parts[5] || '')) return false;
     const ranks = placement.split('/');
@@ -328,7 +366,7 @@
         (placement.match(/[p]/g) || []).length > 8) return false;
     if ((placement.match(/[A-Z]/g) || []).length > 16 ||
         (placement.match(/[a-z]/g) || []).length > 16) return false;
-    if (legalCastlingRights(placement, parts[2]) !== parts[2]) return false;
+    if (legalCastlingRights(placement, parts[2]) !== sortRights(parts[2])) return false;
     if (parts[3] !== '-') {
       const pieces = boardFromPlacement(placement);
       const ep = parts[3];
@@ -349,7 +387,14 @@
     const from = move.slice(0, 2), to = move.slice(2, 4);
     const piece = pieces[from], target = pieces[to];
     if (!piece || (piece === piece.toUpperCase()) !== (side === 'w')) return false;
-    if (target && (target === target.toUpperCase()) === (side === 'w')) return false;
+    if (target && (target === target.toUpperCase()) === (side === 'w')) {
+      // king takes its own rook = castling, but only in a position whose rights are written as file letters (a 960 game); in a
+      // standard game that move never exists, and accepting it would let the DOM fallback pick it for an ordinary castling
+      if (!/[A-Ha-h]/.test(rights) || !isCastle960(pieces, move)) return false;
+      const rank = side === 'w' ? '1' : '8';
+      const letter = side === 'w' ? to[0].toUpperCase() : to[0];
+      return from[1] === rank && to[1] === rank && rights.includes(letter);
+    }
     const df = to.charCodeAt(0) - from.charCodeAt(0);
     const dr = +to[1] - +from[1];
     const distance = Math.max(Math.abs(df), Math.abs(dr));
@@ -397,6 +442,13 @@
     const p = b[from];
     if (!p) return;
     delete b[from];
+    if (isCastle960({ [from]: p, [to]: b[to] }, mv)) {                 // 960: the king goes to g/c, the rook to f/d
+      const kingSide = to[0] > from[0], rank = from[1], rook = b[to];
+      delete b[to];
+      b[(kingSide ? 'g' : 'c') + rank] = p;
+      b[(kingSide ? 'f' : 'd') + rank] = rook;
+      return;
+    }
     if (/[kK]/.test(p) && Math.abs(to.charCodeAt(0) - from.charCodeAt(0)) === 2) {
       const kingSide = to[0] > from[0];
       const rf = (kingSide ? 'h' : 'a') + from[1];
@@ -415,14 +467,16 @@
     const piece = pieces[from];
     if (!piece) return null;
     const isPawn = /[pP]/.test(piece);
-    const capture = !!pieces[to] || (isPawn && from[0] !== to[0]);
+    const castle = isCastle960(pieces, move);                          // a 960 castling move lands on a piece, but captures nothing
+    const capture = (!!pieces[to] && !castle) || (isPawn && from[0] !== to[0]);
     let r = rights === '-' ? '' : rights;
-    if (piece === 'K') r = r.replace(/[KQ]/g, '');
-    if (piece === 'k') r = r.replace(/[kq]/g, '');
-    if (from === 'a1' || to === 'a1') r = r.replace('Q', '');
-    if (from === 'h1' || to === 'h1') r = r.replace('K', '');
-    if (from === 'a8' || to === 'a8') r = r.replace('q', '');
-    if (from === 'h8' || to === 'h8') r = r.replace('k', '');
+    if (piece === 'K') r = r.replace(/[KQA-H]/g, '');
+    if (piece === 'k') r = r.replace(/[kqa-h]/g, '');
+    // a rook that leaves its square, or is captured on it, takes its right with it
+    for (const ch of [...r]) {
+      const sq = ch in RIGHT_ORDER ? { K: 'h1', Q: 'a1', k: 'h8', q: 'a8' }[ch] : ch.toLowerCase() + (ch === ch.toUpperCase() ? '1' : '8');
+      if (from === sq || to === sq) r = r.replace(ch, '');
+    }
     applyMove(pieces, move);
     const np = placementFromBoard(pieces);
     const ep = isPawn && Math.abs(+to[1] - +from[1]) === 2 ? from[0] + (+from[1] + +to[1]) / 2 : '-';
@@ -500,7 +554,8 @@
       cur = stepFEN(cur, m);
       if (!cur) return false;
     }
-    return cur.split(' ').slice(0, 3).join(' ') === fen.split(' ').slice(0, 3).join(' ');
+    const head = f => { const [p, sd, r] = f.split(' '); return `${p} ${sd} ${sortRights(r)}`; };
+    return head(cur) === head(fen);
   }
 
   // ── DOM ───────────────────────────────────────────────────────────────────
@@ -835,7 +890,7 @@
   const isPrefix = (a, b) => a.length <= b.length && a.every((m, i) => m === b[i]);
 
   function applyState(st, reason) {
-    if (st.variant !== 'chess') {
+    if (st.variant !== 'chess' && st.variant !== 'chess960') {
       if (!pos || pos.variant !== st.variant) {
         pos = st; lastFEN = '';
         cancelSearch(); top3 = []; top3FEN = ''; clearArrows();
@@ -1491,6 +1546,10 @@
       send(E, `setoption name MultiPV value ${job.multiPV}`);
       E.multiPV = job.multiPV;
     }
+    if (!!job.chess960 !== !!E.chess960) {                    // Chess960: castling is king-takes-rook, FEN rights are file letters
+      send(E, `setoption name UCI_Chess960 value ${!!job.chess960}`);
+      E.chess960 = !!job.chess960;
+    }
     send(E, job.position);
     send(E, `go depth ${job.depth}` + (job.movetime > 0 ? ` movetime ${job.movetime}` : ''));
     armWatchdog(E, job.movetime > 0 ? job.movetime * 2 + 3000 : (job.ponder ? 40000 : 20000));
@@ -1529,6 +1588,7 @@
     const useMoves = st.moves.length && historyConsistent(st.startFEN, st.moves, st.fen);
     if (st.moves.length && !useMoves) dbg('move history inconsistent with FEN; searching from FEN only');
     const position = useMoves ? `position fen ${st.startFEN} moves ${st.moves.join(' ')}` : `position fen ${st.fen}`;
+    const chess960 = st.variant === 'chess960';
     const maxTier = tier.mode === 'max';
     const H = humanParams();
     if (H) { multiPV = H.k; movetime = 1500; }            // human-like: a short, shallow look at several candidates
@@ -1538,7 +1598,7 @@
       human: !!H && meTurn, humanDepth: H ? H.d : 0,
       // full strength with a clock budget: the time decides how deep it gets (a fixed depth 22 cut long searches short,
       // and the last ponder step never kept deepening); fixed depth stays for the weaker tiers and the "deep" speed
-      st, fen: st.fen, position, multiPV, depth: H ? H.d : (maxTier && budget > 0 ? 99 : depth), movetime, budget,
+      chess960, st, fen: st.fen, position, multiPV, depth: H ? H.d : (maxTier && budget > 0 ? 99 : depth), movetime, budget,
       ponder: !!opts.ponder, extended: false,
       earlyStop: maxTier && budget > 0 && speed.name !== 'deep',
       fight: fightMode > 0 && maxTier && meTurn && roomy && !lowTime && !opts.ponder && budget > 0,
@@ -1668,7 +1728,7 @@
       if (noticed) s -= 100 * 0.85 * hangingLoss(after, side);
       if (before[to] || (/[pP]/.test(piece) && from[0] !== to[0])) s += 25;                            // captures
       if (e.move[4]) s += 60;                                                                         // promotions
-      if (/[kK]/.test(piece) && Math.abs(to.charCodeAt(0) - from.charCodeAt(0)) === 2) s += 35;       // castling
+      if (isCastleMove(before, e.move)) s += 35;                                                         // castling
       if (kingAttackedBy(placementFromBoard(after), side === 'w' ? 'b' : 'w', side)) s += 10;         // checks
       return { e, s };
     });
@@ -1831,7 +1891,7 @@
       const futureFEN = stepFEN(st.fen, reply);
       if (!futureFEN || !isValidFEN(futureFEN)) continue;
       cands.push({ reply, futureFEN, st: { fen: futureFEN, startFEN: st.startFEN, moves: st.moves.concat(reply), atEnd: true,
-                   over: false, mode: st.mode, playingAs: st.playingAs, source: 'ponder', variant: 'chess' } });
+                   over: false, mode: st.mode, playingAs: st.playingAs, source: 'ponder', variant: st.variant || 'chess' } });
     }
     if (cands.length && cloudEligible(cands[0].st)) {
       // warm the cloud cache for the two most likely replies so the answer is instant whichever one is played
@@ -1981,7 +2041,11 @@
   // fetched first; warm-ups for the opponent's likely replies wait their turn and are dropped once they are stale.
   const cloud = { cache: new Map(), pending: new Map(), queue: [], busy: false, gen: 0, blockedUntil: 0, timer: null };
 
+  // a 960 game writes its castling rights as file letters; the opening books and the lichess cloud know standard chess only
+  const has960Rights = fen => /[A-Ha-h]/.test(fen.split(' ')[2] || '');
+
   function cloudEligible(st) {
+    if (has960Rights(st.fen)) return false;
     if (TIERS[accuracyIdx].mode !== 'max' || st.moves.length > 70 || Date.now() < cloud.blockedUntil) return false;
     if (typeof GM_xmlhttpRequest !== 'function') return false;
     const clock = readMyClockMs();
@@ -2238,7 +2302,7 @@
     const from = move.slice(0, 2), to = move.slice(2, 4), piece = board[from] || '';
     const hist = st.moves || [];
     const last = hist[hist.length - 1], prev = hist[hist.length - 2];
-    const capture = !!board[to] || (/[pP]/.test(piece) && from[0] !== to[0]);
+    const capture = (!!board[to] && !isCastle960(board, move)) || (/[pP]/.test(piece) && from[0] !== to[0]);
     // taking back on the square where the last two moves just traded is a reflex; any other capture is a decision
     if (capture && last && prev && last.slice(2, 4) === to && prev.slice(2, 4) === to) return 'recapture';
     if (capture) return 'capture';
@@ -2575,6 +2639,7 @@
   }
 
   function openingMoveFor(fen) {
+    if (has960Rights(fen)) return null;
     const index = activeOpeningIndex();
     const opening = OPENINGS[index];
     if (!opening.side || turnOf(fen) !== opening.side) return null;
@@ -2583,6 +2648,7 @@
   }
 
   function openingStatus(fen) {
+    if (has960Rights(fen)) return 'engine (960)';
     const index = activeOpeningIndex();
     if (!index) {
       return theory.size && turnOf(fen) === mySide() && TIERS[accuracyIdx].mode !== 'skill' &&
@@ -2624,7 +2690,7 @@
     theory.set(THEORY_DATA.slice(i, i + 11), THEORY_DATA.slice(i + 11, i + 16).replace(/_+$/, ''));
 
   function theoryMoveFor(fen) {
-    if (!theory.size || TIERS[accuracyIdx].mode === 'skill') return null;
+    if (has960Rights(fen) || !theory.size || TIERS[accuracyIdx].mode === 'skill') return null;
     const move = theory.get(hashKey(openingKey(fen)));
     return move && plausibleMove(fen, move) ? move : null;
   }
@@ -3101,7 +3167,7 @@
     const fen = pos?.fen || lastFEN;
     const turn = fen ? (turnOf(fen) === 'b' ? 'b to move' : 'w to move') : 'no board';
     const me = pos ? mySide() : null;
-    ui.side.textContent = `${forcedSide ? (forcedSide === 'w' ? '♔' : '♚') + ' forced' : me ? (me === 'w' ? 'white' : 'black') : 'auto'} · ${turn}${pos ? ' · ' + pos.source : ''}`;
+    ui.side.textContent = `${forcedSide ? (forcedSide === 'w' ? '♔' : '♚') + ' forced' : me ? (me === 'w' ? 'white' : 'black') : 'auto'} · ${turn}${pos ? ' · ' + pos.source : ''}${pos && pos.variant === 'chess960' ? ' · 960' : ''}`;
 
     const E = eng;
     const state = !enabled ? 'off' : stealthMode ? 'warn' : 'on';
@@ -3286,7 +3352,7 @@
       set speed(i) { speedIdx = i; }, set accuracy(i) { accuracyIdx = i; if (eng) eng.strengthDirty = true; },
       sync: () => syncPosition('test'), analyze: () => pos && analyze(pos),
       T: { isValidFEN, plausibleMove, applyMove, stepFEN, inferMove, historyConsistent, squareAttacked, kingAttackedBy,
-           boardFromPlacement, placementFromBoard, legalCastlingRights, buildOpeningIndex, OPENINGS, makeJob, fmtScore, inferMoves, enginePlan, parseInfo, prewarmNewGame, moveBudget, learnIncrement, readOppClockMs, paceTarget, moveKind, humanContext, lookupCloud, pumpCloud, playPendingPreMove, startWorker, requestSearch, bridgeState, probeBridge, makeBridgePipe, bridgeCall, bootEngine,
+           boardFromPlacement, placementFromBoard, legalCastlingRights, sortRights, isCastle960, isCastleMove, has960Rights, buildOpeningIndex, OPENINGS, makeJob, fmtScore, inferMoves, enginePlan, parseInfo, prewarmNewGame, moveBudget, learnIncrement, readOppClockMs, paceTarget, moveKind, humanContext, lookupCloud, pumpCloud, playPendingPreMove, startWorker, requestSearch, bridgeState, probeBridge, makeBridgePipe, bridgeCall, bootEngine,
            derivePreMoves, handleResult, buildList, applyStrength, reconcileTablebase, onTablebase, setTablebase: t => { tablebase = t; }, readMyClockMs,
            normalizeCastlingPV, cloudEntries, cloud, useCloud, unsettled, startPonder, executeMove, clickMove, domPlacement,
            hashKey, theory, theoryMoveFor, openingKey, humanPick, humanParams, HUMAN, hangingLoss, attackersOf, pickFighting, positionCounts, capturesInPV, fightDrawish, FIGHT }

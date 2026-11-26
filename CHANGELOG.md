@@ -1,5 +1,32 @@
 # Changelog
 
+## 4.4.0 (bridge 1.2.0)
+
+- **Chess960.** The script used to stop on any variant but standard chess ("variant chess960 unsupported"). It now plays chess.com's
+  Chess960 games: analysis, arrows, auto move, premoves, pondering, pacing, human-like play, the time management and the tablebase,
+  with the opening books and the lichess cloud (which know standard chess only) switched off while the castling rights are written as
+  file letters. The panel shows `· 960`.
+  - chess.com writes a 960 game's castling rights as file letters (`HDhd`) and a castling move as the king capturing its own rook
+    (`g1h1`), which is exactly Stockfish's convention with `UCI_Chess960`, so moves and FENs pass between the page and the engine
+    unchanged. The engine option is switched per search (`UCI_Chess960` on for a 960 job, off again for a standard one).
+  - The board logic understands both conventions: `sortRights`, `legalCastlingRights`, `plausibleMove`, `applyMove` (the king goes
+    to g/c and the rook to f/d, wherever they started), `stepFEN` (castling is not a capture; a rook that leaves or is taken on its
+    square takes its right with it), `historyConsistent`, `isValidFEN`. A standard FEN (`KQkq`, castling as `e1g1`) behaves as before,
+    and a king-takes-rook move is never accepted in a standard game.
+  - **Bridge 1.2.0:** the command whitelist now accepts file-letter castling rights in `position fen`, and option names with digits.
+    The second was an existing bug: `setoption name UCI_Chess960 ...` was always dropped, because the name pattern had no digits. Update
+    and restart the bridge (`systemctl --user restart evilfish-bridge`) together with the userscript, otherwise 960 positions are
+    dropped and the engine never answers.
+  - **Tested** against Stockfish as the oracle (`test/chess960.test.js`): 60 random 960 games, 4178 plies, 515 castling moves. After
+    every move the script's FEN agrees with Stockfish's on placement, side, castling rights and both clocks; every legal move
+    (`go perft 1`) passes `plausibleMove`; the history check and the FEN validator accept the positions. The bridge suite checks that
+    the engine really is in 960 mode (a search restricted to the castling move `g1h1` answers with it only when the option is on), on
+    both engines.
+  - **Live** on chess.com against the 1600 bot, no timer: two Chess960 games, both won by mate (47 and 53 plies); history consistent
+    after every move; in the second game the script castled queenside through the board API (`g1f1`, ending with king c1, rook d1).
+- Not covered: the DOM fallback (used only when the board's game object is unreachable) assumes standard chess; other chess.com
+  variants (crazyhouse, king of the hill, ...) are still reported as unsupported.
+
 ## 4.3.8
 
 - **`Alt+E` switches the engine** (also a panel chip, `ENGINE: auto | local | page`, remembered in `eni-engine`):

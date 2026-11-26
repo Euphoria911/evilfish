@@ -9,6 +9,8 @@ Stockfish 19 analyzer and auto-mover for chess.com, shipped as a single Tampermo
   large hash (about 6 Mnps on 20 threads against about 0.5 Mnps for the in-page build). The userscript finds it by
   itself, reaches it with `GM_xmlhttpRequest` only, and then never downloads or starts the in-page engine. See
   [Local engine bridge](#local-engine-bridge).
+- **Chess960** (chess.com's Chess960 bot and live games): everything above works; the engine runs in `UCI_Chess960` mode, castling is
+  the king taking its rook, and the opening books and cloud evals (standard chess only) stay out of it. See the 4.4.0 changelog.
 - **Stockfish 19.0.1 in the page (WASM)** when no bridge is running. The lite build starts instantly; the full build (large net, single
   thread) downloads once in the background, is cached, then hot-swaps in. Builds are pinned and SHA-256 verified.
 - **Arrows** for the top three lines (MultiPV 3), a threats overlay, and conditional premoves.
@@ -148,6 +150,7 @@ The tests load the real userscript in a `vm` with stubbed browser globals (`test
 | `hanging.test.js` | the hanging-piece detector used by human-like play, against `chess.js` |
 | `human.test.js` | human-like job parameters, the candidate picker, tier plumbing |
 | `tiers.test.js` | the exact engine options each strength tier sends |
+| `chess960.test.js` | the board logic for Chess960 against Stockfish as the oracle: random 960 games played with `go perft 1` legal moves; FEN and clocks compared after every move |
 | `behaviour.test.js` | two-ply board inference against `chess.js`, the pacing model, the serialized cloud queue, premove gating, human-like context |
 | `bridge.test.js` | the bridge server (access control, command whitelist, long poll) and the userscript's client against a real engine |
 | `cloud-eval.test.js` | (network) cloud-eval castling normalisation, PV legality, score sign |

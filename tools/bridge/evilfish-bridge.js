@@ -26,7 +26,7 @@ const fs = require('fs');
 const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 
-const VERSION = '1.0.0';
+const VERSION = '1.2.0';
 const arg = (name, env, fallback) => {
   const i = process.argv.indexOf('--' + name);
   if (i > 0 && process.argv[i + 1]) return process.argv[i + 1];
@@ -83,12 +83,13 @@ if (ENGINE && ENGINE.kind === 'wasm' && HASH_MB > 1024) { console.log(`hash ${HA
 // ── command whitelist ───────────────────────────────────────────────────────
 // Only what the userscript needs. Threads and Hash are owned by the bridge (the client's values are dropped), and
 // nothing that can read or write files (SyzygyPath, EvalFile, Debug Log File...) gets through.
+// uci_chess960: castling as king-takes-rook and file-letter castling rights (the Chess960 game on chess.com)
 const OPTION_OK = new Set(['multipv', 'skill level', 'uci_limitstrength', 'uci_elo', 'uci_showwdl', 'move overhead', 'ponder', 'uci_chess960']);
 const OPTION_DROP = new Set(['hash', 'threads']);
 const MOVE = '[a-h][1-8][a-h][1-8][qrbn]?';
-const RE_POSITION = new RegExp(`^position (startpos|fen [prnbqkPRNBQK1-8/]+ [wb] (-|[KQkq]{1,4}) (-|[a-h][36]) \\d+ \\d+)( moves( ${MOVE})*)?$`);
+const RE_POSITION = new RegExp(`^position (startpos|fen [prnbqkPRNBQK1-8/]+ [wb] (-|[KQkqA-Ha-h]{1,4}) (-|[a-h][36]) \\d+ \\d+)( moves( ${MOVE})*)?$`);
 const RE_GO = new RegExp(`^go( (depth|movetime|nodes|wtime|btime|winc|binc|movestogo|mate) \\d+|( infinite)|( ponder)|( searchmoves( ${MOVE})+))*$`);
-const RE_SETOPTION = /^setoption name ([A-Za-z_ ]+?)(?: value ([A-Za-z0-9_.\- ]{0,40}))?$/;
+const RE_SETOPTION = /^setoption name ([A-Za-z0-9_ ]+?)(?: value ([A-Za-z0-9_.\- ]{0,40}))?$/;     // names may contain digits: UCI_Chess960
 
 function filterCommand(line) {
   line = line.trim();
