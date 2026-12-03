@@ -3113,6 +3113,7 @@
           <button class="ef-btn blue" id="ef-pre" title="Premove arrows (Alt+M); with AUTO on, recaptures and forced mates are also played">PREMOVE</button>
           <button class="ef-btn blue" id="ef-pace" title="Pacing (Alt+D): hold each automatic move back for a human think time. off / natural / quick"></button>
           <button class="ef-btn blue" id="ef-engine" title="Engine (Alt+E): auto = the local native engine when it is running, otherwise the in-page one · local = only the local engine · page = only the in-page engine"></button>
+          <button class="ef-btn" id="evilfish-stealth" title="Stealth mode (Alt+S): hide arrows, show covert dots">STEALTH</button>
         </div>
         <div class="ef-grid">
           <label>speed (Alt+T)<select class="ef-sel" id="ef-speed">${speedOptions}</select></label>
@@ -3128,7 +3129,7 @@
     const q = id => panel.querySelector(id);
     ui = {
       bar: q('#ef-bar'), dot: q('#ef-dot'), mini: q('#ef-mini'), min: q('#ef-min'),
-      toggle: q('#evilfish-toggle'), auto: q('#ef-auto'), threats: q('#ef-threats'), pre: q('#ef-pre'), fight: q('#ef-fight'), human: q('#ef-human'), pace: q('#ef-pace'), engine: q('#ef-engine'),
+      toggle: q('#evilfish-toggle'), auto: q('#ef-auto'), threats: q('#ef-threats'), pre: q('#ef-pre'), fight: q('#ef-fight'), human: q('#ef-human'), pace: q('#ef-pace'), engine: q('#ef-engine'), stealth: q('#evilfish-stealth'),
       side: q('#ef-side'), evalbar: q('#ef-evalbar'), evalfill: q('#ef-evalfill'), evaltext: q('#ef-evaltext'),
       rows: q('#ef-rows'), extra: q('#ef-extra'), speed: q('#ef-speed'), tier: q('#ef-tier'),
       select: q('#evilfish-opening'), heart: q('#evilfish-heart'), label: q('#ef-open-label'),
@@ -3146,6 +3147,14 @@
     ui.human.addEventListener('click', toggleHuman);
     ui.pace.addEventListener('click', togglePace);
     ui.engine.addEventListener('click', cycleEngineMode);
+    ui.stealth.addEventListener('click', () => {
+      if (!enabled) return;
+      stealthMode = !stealthMode;
+      clearArrows();
+      if (stealthMode) renderAllDots();
+      else if (top3.length) renderAllArrows();
+      updatePanel();
+    });
     ui.speed.addEventListener('change', () => setSpeed(Number(ui.speed.value)));
     ui.tier.addEventListener('change', () => setTier(Number(ui.tier.value)));
     panel.addEventListener('click', e => {
@@ -3243,6 +3252,7 @@
     setOn(ui.pace, paceIdx > 0);
     ui.engine.textContent = 'ENGINE: ' + ENGINE_MODES[engineMode];
     setOn(ui.engine, engineMode > 0);
+    setOn(ui.stealth, stealthMode);
     ui.human.style.opacity = TIERS[accuracyIdx].mode === 'max' ? '.45' : '';
     ui.fight.textContent = fightMode === 0 ? 'LEVEL: off' : fightMode === 1 ? 'LEVEL: focus' : 'LEVEL: risky';
     ui.fight.style.color = fightMode === 2 ? '#ffa500' : '';
