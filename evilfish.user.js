@@ -2825,6 +2825,7 @@
   }
 
   function renderAllArrows() {
+    if (opponentTurnForced) { clearArrows(); return; }
     if (stealthMode) { renderAllDots(); return; }
     const svg = ensureSVG();
     const tentative = previewFEN === lastFEN && !!top3[0]?.tentative;      // mid-search arrows, replaced by the final ones
