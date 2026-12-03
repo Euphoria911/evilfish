@@ -187,8 +187,9 @@
   let renderedFlip = null;
   let enabled     = true;
   let autoMoveEnabled = false;
-  let stealthMode = false;
-  let peekTimer   = null;
+  let stealthMode   = false;
+  let stealthPreMin = false;   // panel minimize state saved on stealth entry
+  let peekTimer     = null;
   let forcedSide  = null;
   let showPreMove = true;
   let showThreats = true;
@@ -3147,14 +3148,7 @@
     ui.human.addEventListener('click', toggleHuman);
     ui.pace.addEventListener('click', togglePace);
     ui.engine.addEventListener('click', cycleEngineMode);
-    ui.stealth.addEventListener('click', () => {
-      if (!enabled) return;
-      stealthMode = !stealthMode;
-      clearArrows();
-      if (stealthMode) renderAllDots();
-      else if (top3.length) renderAllArrows();
-      updatePanel();
-    });
+    ui.stealth.addEventListener('click', () => { if (enabled) toggleStealth(); });
     ui.speed.addEventListener('change', () => setSpeed(Number(ui.speed.value)));
     ui.tier.addEventListener('change', () => setTier(Number(ui.tier.value)));
     panel.addEventListener('click', e => {
@@ -3314,11 +3308,26 @@
 
   function setStatus(msg) { engineStatus = msg; updatePanel(); }
 
+  function toggleStealth() {
+    stealthMode = !stealthMode;
+    clearArrows();
+    if (stealthMode) {
+      stealthPreMin = uiState.min;
+      setMinimized(true);
+      renderAllDots();
+    } else {
+      setMinimized(stealthPreMin);
+      if (top3.length) renderAllArrows();
+    }
+    updatePanel();
+  }
+
   function toggleEnabled() {
     if (stealthMode) {
       stealthMode = false;
       clearTimeout(peekTimer);
       clearArrows();
+      setMinimized(stealthPreMin);
       if (enabled && top3.length) renderAllArrows();
       updatePanel();
       return;
@@ -3389,12 +3398,7 @@
       case 'KeyE': e.preventDefault(); cycleEngineMode(); break;
       case 'KeyS':
         e.preventDefault();
-        if (!enabled) break;
-        stealthMode = !stealthMode;
-        clearArrows();
-        if (stealthMode) renderAllDots();
-        else if (top3.length) renderAllArrows();
-        updatePanel();
+        if (enabled) toggleStealth();
         break;
       case 'Digit1': case 'Digit2': case 'Digit3': {
         e.preventDefault();
