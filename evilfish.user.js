@@ -2878,8 +2878,21 @@
     const svg = ensureSVG();
     const geo = getBoardGeo();
     if (!svg || !geo?.cell) return;
-    const rank = displayRank >= 0 ? displayRank : 0;
-    drawArrow(svg, entry.move.slice(0,2), entry.move.slice(2,4), COL_RANKS[rank], 1.0, geo);
+    // covert hint: one tiny dot in the from-square's bottom-right corner, one in the to-square's top-left corner.
+    // sqCenter already returns flip-corrected screen positions, so the corners are as seen on screen from either side.
+    const off = geo.cell / 2 - 5;                                    // 5 units in from the square's corner
+    const dot = (sq, sx, sy) => {
+      const c = sqCenter(sq, geo);
+      const d = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      d.setAttribute('cx', c.x + sx * off);
+      d.setAttribute('cy', c.y + sy * off);
+      d.setAttribute('r', '3');
+      d.setAttribute('fill', 'white');
+      d.setAttribute('opacity', '0.85');
+      svg.appendChild(d);
+    };
+    dot(entry.move.slice(0,2),  1,  1);                              // from: bottom-right
+    dot(entry.move.slice(2,4), -1, -1);                              // to: top-left
     peekTimer = setTimeout(() => clearArrows(), 1200);
   }
 
