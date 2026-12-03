@@ -2875,6 +2875,7 @@
   // top-left corner, in that rank's colour. sqCenter already returns flip-corrected screen positions, so the corners are
   // as seen on screen from either side.
   function renderAllDots() {
+    if (forcedSide && lastFEN && turnOf(lastFEN) !== forcedSide) return;
     const svg = ensureSVG();
     const tentative = previewFEN === lastFEN && !!top3[0]?.tentative;
     if (!svg || !top3.length || (top3FEN !== lastFEN && !tentative)) return;
