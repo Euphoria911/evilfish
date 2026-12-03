@@ -177,6 +177,7 @@
 
   let pos         = null;     // current position {fen,startFEN,moves,atEnd,over,mode,playingAs,source,sig}
   let lastFEN     = '';
+  let opponentTurnForced = false;  // true when forcedSide analysis was triggered on the opponent's real turn
   let syncing = false, syncAgain = false, syncQueued = false;
   const hookedGames = new WeakSet();
   let domTrack    = { startFEN: '', moves: [], fen: '' };
@@ -901,7 +902,8 @@
       }
       return;
     }
-    if (forcedSide && turnOf(st.fen) !== forcedSide) st = withForcedSide(st);
+    if (forcedSide && turnOf(st.fen) !== forcedSide) { opponentTurnForced = true; st = withForcedSide(st); }
+    else { opponentTurnForced = false; }
     if (st.source === 'dom' && !isValidFEN(st.fen)) { dbg('skip invalid FEN: ' + st.fen.slice(0, 60)); return; }
     st.sig = [st.fen, st.playingAs, st.over, st.atEnd, st.mode, st.moves.length].join('|');
     if (pos && pos.sig === st.sig) return;
@@ -2875,7 +2877,7 @@
   // top-left corner, in that rank's colour. sqCenter already returns flip-corrected screen positions, so the corners are
   // as seen on screen from either side.
   function renderAllDots() {
-    if (forcedSide && lastFEN && turnOf(lastFEN) !== forcedSide) return;
+    if (opponentTurnForced) return;
     const svg = ensureSVG();
     const tentative = previewFEN === lastFEN && !!top3[0]?.tentative;
     if (!svg || !top3.length || (top3FEN !== lastFEN && !tentative)) return;
