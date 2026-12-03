@@ -2822,7 +2822,7 @@
   }
 
   function renderAllArrows() {
-    if (stealthMode) return;
+    if (stealthMode) { renderAllDots(); return; }
     const svg = ensureSVG();
     const tentative = previewFEN === lastFEN && !!top3[0]?.tentative;      // mid-search arrows, replaced by the final ones
     if (!svg || !top3.length || (top3FEN !== lastFEN && !tentative)) return;
@@ -2870,30 +2870,42 @@
     }
   }
 
-  function peekBestMove() {
-    clearTimeout(peekTimer);
-    clearArrows();
-    const entry = top3[displayRank >= 0 ? displayRank : 0];
-    if (!entry?.move || entry.move.length < 4 || top3FEN !== lastFEN) return;
+  // stealth hint, live: per top-3 move one tiny dot in the from-square's bottom-right corner and one in the to-square's
+  // top-left corner, in that rank's colour. sqCenter already returns flip-corrected screen positions, so the corners are
+  // as seen on screen from either side.
+  function renderAllDots() {
     const svg = ensureSVG();
+    const tentative = previewFEN === lastFEN && !!top3[0]?.tentative;
+    if (!svg || !top3.length || (top3FEN !== lastFEN && !tentative)) return;
+    clearArrows();
     const geo = getBoardGeo();
-    if (!svg || !geo?.cell) return;
-    // covert hint: one tiny dot in the from-square's bottom-right corner, one in the to-square's top-left corner.
-    // sqCenter already returns flip-corrected screen positions, so the corners are as seen on screen from either side.
+    if (!geo?.cell) return;
+    renderedFlip = isFlipped();
+
+    const locked = displayRank >= 0 && displayRank < top3.length;
     const off = geo.cell / 2 - 5;                                    // 5 units in from the square's corner
-    const dot = (sq, sx, sy) => {
+    const dot = (sq, sx, sy, color) => {
       const c = sqCenter(sq, geo);
       const d = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       d.setAttribute('cx', c.x + sx * off);
       d.setAttribute('cy', c.y + sy * off);
       d.setAttribute('r', '3');
-      d.setAttribute('fill', 'white');
-      d.setAttribute('opacity', '0.85');
+      d.setAttribute('fill', color);
       svg.appendChild(d);
     };
-    dot(entry.move.slice(0,2),  1,  1);                              // from: bottom-right
-    dot(entry.move.slice(2,4), -1, -1);                              // to: top-left
-    peekTimer = setTimeout(() => clearArrows(), 1200);
+
+    top3.forEach((entry, i) => {
+      if (i >= COL_RANKS.length) return;
+      if (!entry?.move || entry.move.length < 4) return;
+      if (locked && i !== displayRank) return;
+      dot(entry.move.slice(0,2),  1,  1, COL_RANKS[i]);              // from: bottom-right
+      dot(entry.move.slice(2,4), -1, -1, COL_RANKS[i]);              // to: top-left
+    });
+  }
+
+  function peekBestMove() {
+    clearTimeout(peekTimer);
+    if (stealthMode) { clearArrows(); renderAllDots(); }             // dots are persistent in stealth; nothing to peek otherwise
   }
 
   function clearArrows() {
@@ -3368,12 +3380,11 @@
       case 'KeyS':
         e.preventDefault();
         if (!enabled) break;
-        if (!stealthMode) {
-          stealthMode = true;
-          clearArrows();
-          updatePanel();
-        }
-        peekBestMove();
+        stealthMode = !stealthMode;
+        clearArrows();
+        if (stealthMode) renderAllDots();
+        else if (top3.length) renderAllArrows();
+        updatePanel();
         break;
       case 'Digit1': case 'Digit2': case 'Digit3': {
         e.preventDefault();
